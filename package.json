@@ -1,0 +1,58 @@
+{
+  "name": "dsh-workspace-prompts",
+  "version": "1.0.0",
+  "description": "Workspace prompts page for DeepSeek Harness: lists registered workspaces and edits their AGENTS.md / AGENTS.local.md files in the GUI.",
+  "type": "module",
+  "license": "MIT",
+  "author": "xingmixier",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xingmixier/dsh-workspace-prompts.git"
+  },
+  "homepage": "https://github.com/xingmixier/dsh-workspace-prompts#readme",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "agents-md",
+    "workspace",
+    "prompts"
+  ],
+  "engines": {
+    "dsh": ">=0.2.2-rc.5 <0.3.0-0"
+  },
+  "scripts": {
+    "test": "node --test test/prompts.test.mjs"
+  },
+  "exports": {
+    ".": "./server.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "server.js",
+    "lib",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md",
+    "LICENSE",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}

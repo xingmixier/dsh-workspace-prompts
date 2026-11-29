@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Workspace prompts",
+    "description": "Adds a Workspace prompts page to the sidebar: lists every workspace from the DSH registry with its AGENTS.md status, and edits AGENTS.md or AGENTS.local.md as UTF-8, keeping the file's line-ending style and verifying each save by reading the file back."
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "工作区提示词",
+    "description": "在侧栏新增“工作区提示词”页：按 DSH 注册表列出所有工作区及其 AGENTS.md 状态，以 UTF-8 编辑 AGENTS.md 或 AGENTS.local.md，沿用原文件换行风格，并在保存后回读校验。"
+  }
+}

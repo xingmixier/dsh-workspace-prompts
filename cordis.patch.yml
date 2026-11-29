@@ -1,0 +1,4 @@
+# Local bundle patch: inserts the workspace prompts plugin row.
+- insert:
+    - id: workspace-prompts
+      name: 'dsh-workspace-prompts'
