@@ -1,6 +1,7 @@
-// Client half: a sidebar panel entry plus a full `main` page that lists the
-// registered workspaces and edits their AGENTS.md / AGENTS.local.md files over
-// the plugin's private Connection RPC channel.
+// Client half: a sidebar panel entry plus a full `main` page that edits the
+// user-global prompt (DSH home AGENTS.md, applied to every DSH session) and
+// each registered workspace's AGENTS.md over the plugin's private Connection
+// RPC channel. Legacy AGENTS.local.md files are reported but never edited.
 window.__ModuleLoader__.load({
   id: 'dsh-workspace-prompts',
   factory(require) {
@@ -10,12 +11,14 @@ window.__ModuleLoader__.load({
     const NS = 'workspace-prompts'
     const PANEL_ID = 'workspace-prompts'
     const CHANNEL = '/workspace-prompts'
-    const FILES = ['AGENTS.md', 'AGENTS.local.md']
+    const FILE = 'AGENTS.md'
+    const GLOBAL_ID = '__global__'
     const WARN_BYTES = 65536
 
     const ERROR_CODES = new Set([
-      'FORBIDDEN', 'WORKSPACE_MISSING', 'WORKSPACE_UNKNOWN', 'BAD_FILE', 'BAD_REQUEST',
-      'OUTSIDE_WORKSPACE', 'FS_SANDBOX_DENIED', 'SANDBOX_READ_ONLY', 'FS_STALE_VERSION',
+      'FORBIDDEN', 'WORKSPACE_MISSING', 'WORKSPACE_UNKNOWN', 'GLOBAL_MISSING',
+      'GLOBAL_UNAVAILABLE', 'BAD_FILE', 'BAD_REQUEST', 'OUTSIDE_WORKSPACE',
+      'FS_SANDBOX_DENIED', 'SANDBOX_READ_ONLY', 'FS_STALE_VERSION',
       'FS_NOT_FOUND', 'FS_NOT_DIRECTORY', 'FS_NOT_TEXT', 'FS_NOT_REGULAR_FILE',
       'FS_TOO_LARGE', 'FS_PERMISSION_DENIED', 'FS_IO_ERROR', 'FS_ALREADY_EXISTS',
       'FS_ABORTED', 'EACCES', 'EPERM', 'ENOENT', 'ENOTDIR', 'ENOSPC',
@@ -23,25 +26,30 @@ window.__ModuleLoader__.load({
     ])
 
     const EN = {
-      'panel.label': 'Workspace prompts',
-      'panel.title': 'Workspace prompts',
-      'panel.subtitle': 'Edit AGENTS.md and AGENTS.local.md for the workspaces DSH has registered.',
+      'panel.label': 'Prompts',
+      'panel.title': 'Prompts',
+      'panel.subtitle': 'Edit the global custom prompt (applied across DSH) and each registered workspace’s AGENTS.md.',
       'action.refresh': 'Refresh',
       'action.save': 'Save',
       'action.saving': 'Saving…',
       'action.reload': 'Reload',
       'action.new': 'New file',
       'action.retry': 'Retry',
-      'list.title': 'Workspaces',
-      'list.loading': 'Loading workspaces…',
-      'list.failed': 'Could not load workspaces.',
+      'list.title': 'Prompts',
+      'list.global': 'Global',
+      'list.workspaces': 'Workspaces',
+      'list.loading': 'Loading prompts…',
+      'list.failed': 'Could not load prompts.',
       'list.count': '{n} workspace(s)',
+      'global.title': 'Global custom prompt',
+      'global.note': 'Stored in the DSH user-global AGENTS.md ($DSH_HOME/AGENTS.md). DSH loads it into every session, so it applies across all of DSH; changes take effect in new or resumed sessions.',
+      'global.placeholder': '# Global custom prompt for the whole DSH',
       'editor.loading': 'Loading file…',
       'editor.missingFile': 'This file does not exist yet.',
       'editor.missingHint': 'Create it with a new buffer, then save.',
       'editor.placeholder': '# Instructions for this workspace',
       'editor.label': 'Contents of {file}',
-      'tab.localBadge': 'local',
+      'badge.legacyLocal': 'legacy',
       'tab.dirty': 'Unsaved',
       'state.exists': 'Exists',
       'state.notCreated': 'Not created',
@@ -52,7 +60,7 @@ window.__ModuleLoader__.load({
       'meta.newline': 'Line endings: {value}',
       'meta.newlineValue.crlf': 'CRLF',
       'meta.newlineValue.lf': 'LF',
-      'note.local': 'AGENTS.local.md is a local override: it is not meant for version control and takes priority over AGENTS.md.',
+      'note.legacyLocal': 'A legacy AGENTS.local.md still exists in this workspace. It is left untouched and is no longer edited by this plugin; DSH still loads it as a local overlay.',
       'note.newline': 'Saves keep this file’s original line-ending style.',
       'warning.tooLarge': 'This file is {n} bytes (over 64 KiB). Saving is still allowed.',
       'notice.saveVerified': 'Saved and verified: {n} bytes.',
@@ -61,13 +69,15 @@ window.__ModuleLoader__.load({
       'notice.reloadHint': 'Reload to pick up the version on disk.',
       'empty.noWorkspaces': 'No workspaces are registered yet.',
       'empty.select': 'Select a workspace on the left.',
-      'empty.hint': 'The list comes from the DSH workspace registry; this page never scans the disk.',
+      'empty.hint': 'Workspace entries come from the DSH workspace registry; this page never scans the disk for workspaces.',
       'err.FORBIDDEN': 'This page may only be used from the local owner session.',
       'err.WORKSPACE_MISSING': 'The workspace directory does not exist.',
       'err.WORKSPACE_UNKNOWN': 'This workspace is no longer registered.',
-      'err.BAD_FILE': 'Only AGENTS.md and AGENTS.local.md can be edited.',
+      'err.GLOBAL_MISSING': 'The DSH home directory does not exist.',
+      'err.GLOBAL_UNAVAILABLE': 'The global prompt location is not configured.',
+      'err.BAD_FILE': 'Only AGENTS.md can be edited.',
       'err.BAD_REQUEST': 'The request was not valid.',
-      'err.OUTSIDE_WORKSPACE': 'The target file is outside the workspace.',
+      'err.OUTSIDE_WORKSPACE': 'The target file is outside its directory.',
       'err.FS_SANDBOX_DENIED': 'The sandbox policy denied writing this file.',
       'err.SANDBOX_READ_ONLY': 'The deployment sandbox mode is read-only, so saving is blocked.',
       'err.FS_STALE_VERSION': 'The file changed on disk. Reload before saving again.',
@@ -94,25 +104,30 @@ window.__ModuleLoader__.load({
     }
 
     const ZH = {
-      'panel.label': '工作区提示词',
-      'panel.title': '工作区提示词',
-      'panel.subtitle': '编辑 DSH 已注册工作区的 AGENTS.md 与 AGENTS.local.md。',
+      'panel.label': '提示词',
+      'panel.title': '提示词',
+      'panel.subtitle': '编辑全局自定义提示词（作用于整个 DSH）与各已注册工作区的 AGENTS.md。',
       'action.refresh': '刷新',
       'action.save': '保存',
       'action.saving': '保存中…',
       'action.reload': '重新载入',
       'action.new': '新建文件',
       'action.retry': '重试',
-      'list.title': '工作区',
-      'list.loading': '正在载入工作区…',
-      'list.failed': '工作区列表载入失败。',
+      'list.title': '提示词',
+      'list.global': '全局',
+      'list.workspaces': '工作区',
+      'list.loading': '正在载入提示词…',
+      'list.failed': '提示词载入失败。',
       'list.count': '{n} 个工作区',
+      'global.title': '全局自定义提示词',
+      'global.note': '保存在 DSH 用户全局 AGENTS.md（$DSH_HOME/AGENTS.md），DSH 会把它加载到每个会话，作用于整个 DSH；修改在新会话或恢复的会话中生效。',
+      'global.placeholder': '# 作用于整个 DSH 的全局自定义提示词',
       'editor.loading': '正在载入文件…',
       'editor.missingFile': '该文件尚未创建。',
       'editor.missingHint': '点击“新建文件”开始输入，保存后创建。',
       'editor.placeholder': '# 在此填写本工作区的提示词',
       'editor.label': '{file} 的内容',
-      'tab.localBadge': '本地',
+      'badge.legacyLocal': '旧版',
       'tab.dirty': '未保存',
       'state.exists': '已存在',
       'state.notCreated': '未创建',
@@ -123,7 +138,7 @@ window.__ModuleLoader__.load({
       'meta.newline': '换行：{value}',
       'meta.newlineValue.crlf': 'CRLF',
       'meta.newlineValue.lf': 'LF',
-      'note.local': 'AGENTS.local.md 是本地覆盖层：不纳入版本库，优先级高于 AGENTS.md。',
+      'note.legacyLocal': '检测到旧版 AGENTS.local.md：内容保留、本插件不再编辑它；DSH 仍会把它作为本地覆盖层加载。',
       'note.newline': '保存时沿用该文件原有的换行风格。',
       'warning.tooLarge': '文件已达 {n} 字节（超过 64 KiB），仍可保存。',
       'notice.saveVerified': '已保存并回读校验通过：{n} 字节。',
@@ -132,13 +147,15 @@ window.__ModuleLoader__.load({
       'notice.reloadHint': '重新载入可获取磁盘上的最新版本。',
       'empty.noWorkspaces': '尚未注册任何工作区。',
       'empty.select': '从左侧选择一个工作区。',
-      'empty.hint': '工作区列表来自 DSH 注册表，本页不会扫描磁盘。',
+      'empty.hint': '工作区列表来自 DSH 注册表，本页不会扫描磁盘来发现工作区。',
       'err.FORBIDDEN': '本页只允许本机 owner 会话使用。',
       'err.WORKSPACE_MISSING': '工作区目录不存在。',
       'err.WORKSPACE_UNKNOWN': '该工作区已不在注册表中。',
-      'err.BAD_FILE': '只能编辑 AGENTS.md 与 AGENTS.local.md。',
+      'err.GLOBAL_MISSING': 'DSH 主目录不存在。',
+      'err.GLOBAL_UNAVAILABLE': '未配置全局提示词位置。',
+      'err.BAD_FILE': '只能编辑 AGENTS.md。',
       'err.BAD_REQUEST': '请求不合法。',
-      'err.OUTSIDE_WORKSPACE': '目标文件不在该工作区内。',
+      'err.OUTSIDE_WORKSPACE': '目标文件不在允许的目录内。',
       'err.FS_SANDBOX_DENIED': '沙箱策略拒绝了这次写入。',
       'err.SANDBOX_READ_ONLY': '当前部署的沙箱模式为只读，无法保存。',
       'err.FS_STALE_VERSION': '文件已在磁盘上被修改，请重新载入后再保存。',
@@ -257,14 +274,13 @@ window.__ModuleLoader__.load({
       const [list, setList] = React.useState(null)
       const [listState, setListState] = React.useState({ loading: true, error: null })
       const [selectedId, setSelectedId] = React.useState(null)
-      const [tab, setTab] = React.useState(FILES[0])
       const [entries, setEntries] = React.useState({})
       const [saving, setSaving] = React.useState(false)
       const [notice, setNotice] = React.useState(null)
       const inFlight = React.useRef(new Set())
       const editorRef = React.useRef(null)
       const mounted = React.useRef(true)
-      const key = selectedId === null ? '' : `${selectedId}::${tab}`
+      const key = selectedId === null ? '' : selectedId
 
       React.useEffect(() => () => { mounted.current = false }, [])
 
@@ -276,8 +292,9 @@ window.__ModuleLoader__.load({
           setList(value)
           setListState({ loading: false, error: null })
           setSelectedId(previous => {
-            if (previous !== null && value.workspaces.some(candidate => candidate.id === previous)) return previous
-            return value.workspaces.length > 0 ? value.workspaces[0].id : null
+            if (previous === GLOBAL_ID) return previous
+            if (previous !== null && previous !== undefined && value.workspaces.some(candidate => candidate.id === previous)) return previous
+            return GLOBAL_ID
           })
         } catch (error) {
           if (!mounted.current) return
@@ -285,18 +302,19 @@ window.__ModuleLoader__.load({
         }
       }, [ctx])
 
-      const loadFile = React.useCallback(async (workspaceId, file) => {
-        if (!workspaceId) return
-        const loadKey = `${workspaceId}::${file}`
-        if (inFlight.current.has(loadKey)) return
-        inFlight.current.add(loadKey)
-        setEntries(previous => ({ ...previous, [loadKey]: { ...(previous[loadKey] || {}), loading: true } }))
+      const loadEntry = React.useCallback(async (id) => {
+        if (!id) return
+        if (inFlight.current.has(id)) return
+        inFlight.current.add(id)
+        setEntries(previous => ({ ...previous, [id]: { ...(previous[id] || {}), loading: true } }))
         try {
-          const value = await callApi(ctx, 'read', { workspaceId, file })
+          const value = id === GLOBAL_ID
+            ? await callApi(ctx, 'global-read', {})
+            : await callApi(ctx, 'read', { workspaceId: id, file: FILE })
           if (!mounted.current) return
           setEntries(previous => ({
             ...previous,
-            [loadKey]: {
+            [id]: {
               loading: false,
               loaded: true,
               error: null,
@@ -318,10 +336,10 @@ window.__ModuleLoader__.load({
           if (!mounted.current) return
           setEntries(previous => ({
             ...previous,
-            [loadKey]: { ...(previous[loadKey] || {}), loading: false, loaded: false, error: error.code || 'INTERNAL', errorDetail: error.message },
+            [id]: { ...(previous[id] || {}), loading: false, loaded: false, error: error.code || 'INTERNAL', errorDetail: error.message },
           }))
         } finally {
-          inFlight.current.delete(loadKey)
+          inFlight.current.delete(id)
         }
       }, [ctx])
 
@@ -329,21 +347,24 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         if (selectedId === null) return
-        const entry = entries[`${selectedId}::${tab}`]
+        const entry = entries[selectedId]
         if (entry && (entry.loading || entry.loaded || entry.error)) return
-        void loadFile(selectedId, tab)
-      }, [selectedId, tab, entries, loadFile])
+        void loadEntry(selectedId)
+      }, [selectedId, entries, loadEntry])
 
-      const workspace = list && selectedId !== null
+      const isGlobal = selectedId === GLOBAL_ID
+      const workspace = list && selectedId !== null && !isGlobal
         ? list.workspaces.find(candidate => candidate.id === selectedId) || null
         : null
       const entry = key === '' ? undefined : entries[key]
-      const listed = workspace !== null && workspace.files ? workspace.files[tab] : undefined
+      const globalInfo = list && list.global ? list.global : null
+      const listed = isGlobal ? globalInfo : (workspace !== null && workspace.files ? workspace.files[FILE] : undefined)
       const status = entry && entry.status ? entry.status : (listed || null)
       const content = entry && typeof entry.content === 'string' ? entry.content : ''
       const bytes = utf8Length(content)
       const dirty = entry ? entry.dirty === true : false
-      const canEdit = workspace !== null && workspace.status === 'ok' && entry !== undefined && entry.loaded === true
+      const canEdit = entry !== undefined && entry.loaded === true
+        && (isGlobal || (workspace !== null && workspace.status === 'ok'))
       const canSave = canEdit && !saving && (dirty || (status !== null && status.exists === false))
       const tooLarge = bytes > (list && typeof list.warnBytes === 'number' ? list.warnBytes : WARN_BYTES)
 
@@ -371,22 +392,23 @@ window.__ModuleLoader__.load({
 
       const reload = () => {
         if (selectedId === null) return
-        void loadFile(selectedId, tab)
+        void loadEntry(selectedId)
       }
 
       const save = async () => {
-        if (!canSave || workspace === null || !entry || key === '') return
+        if (!canSave || selectedId === null || !entry || key === '') return
         setSaving(true)
         setNotice(null)
         try {
-          const value = await callApi(ctx, 'save', {
-            workspaceId: workspace.id,
-            file: tab,
+          const body = {
             content,
             baseExists: entry.baseExists === true,
             baseVersion: entry.baseVersion,
             baseNewline: entry.baseNewline === 'crlf' ? 'crlf' : 'lf',
-          })
+          }
+          const value = isGlobal
+            ? await callApi(ctx, 'global-save', body)
+            : await callApi(ctx, 'save', { workspaceId: selectedId, file: FILE, ...body })
           if (!mounted.current) return
           const nextStatus = {
             exists: true,
@@ -412,14 +434,27 @@ window.__ModuleLoader__.load({
           })
           setList(previous => {
             if (!previous) return previous
+            if (isGlobal) {
+              return {
+                ...previous,
+                global: {
+                  ...(previous.global || {}),
+                  path: value.absolutePath,
+                  exists: true,
+                  size: value.size,
+                  mtimeMs: value.mtimeMs,
+                  version: value.version,
+                },
+              }
+            }
             return {
               ...previous,
-              workspaces: previous.workspaces.map(candidate => candidate.id === workspace.id
+              workspaces: previous.workspaces.map(candidate => candidate.id === selectedId
                 ? {
                   ...candidate,
                   files: {
                     ...candidate.files,
-                    [tab]: { ...candidate.files[tab], exists: true, size: value.size, mtimeMs: value.mtimeMs, version: value.version },
+                    [FILE]: { ...candidate.files[FILE], exists: true, size: value.size, mtimeMs: value.mtimeMs, version: value.version },
                   },
                 }
                 : candidate),
@@ -448,13 +483,8 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const selectWorkspace = (id) => {
+      const selectEntry = (id) => {
         setSelectedId(id)
-        setNotice(null)
-      }
-
-      const changeTab = (file) => {
-        setTab(file)
         setNotice(null)
       }
 
@@ -468,24 +498,6 @@ window.__ModuleLoader__.load({
           ? h('span', { className: 'wp-notice-detail' }, `${errorMessage(t, notice.code, notice.detail)} (${t('err.code', { code: notice.code })})`)
           : null)
         : null
-
-      const tabButton = (file) => {
-        const fileKey = `${workspace.id}::${file}`
-        const fileEntry = entries[fileKey]
-        const active = tab === file
-        const isDirty = fileEntry !== undefined && fileEntry.dirty === true
-        return h('button', {
-          key: file,
-          type: 'button',
-          role: 'tab',
-          'aria-selected': active,
-          className: `wp-tab${active ? ' is-active' : ''}`,
-          onClick: () => changeTab(file),
-        },
-        h('span', { className: 'wp-tab-name' }, file),
-        file === 'AGENTS.local.md' ? h('span', { className: 'wp-tag' }, t('tab.localBadge')) : null,
-        isDirty ? h('span', { className: 'wp-dirty-dot', title: t('tab.dirty'), 'aria-label': t('tab.dirty') }) : null)
-      }
 
       const metaNode = h('div', { className: 'wp-meta' },
         h('span', null, status !== null && status.exists ? t('state.exists') : t('state.notCreated')),
@@ -519,8 +531,8 @@ window.__ModuleLoader__.load({
           value: content,
           rows: 22,
           spellCheck: true,
-          placeholder: t('editor.placeholder'),
-          'aria-label': t('editor.label', { file: tab }),
+          placeholder: t(isGlobal ? 'global.placeholder' : 'editor.placeholder'),
+          'aria-label': t('editor.label', { file: FILE }),
           onChange: updateContent,
           disabled: !canEdit,
         })
@@ -533,49 +545,85 @@ window.__ModuleLoader__.load({
             h('p', { className: 'wp-error-text' }, `${t('list.failed')} ${errorMessage(t, listState.error, listState.errorDetail)}`),
             h('button', { type: 'button', className: 'wp-btn', onClick: () => { void refreshList() } }, t('action.retry')))
         }
-        if (list === null || list.workspaces.length === 0) {
-          return h('div', { className: 'wp-list-note' }, t('empty.noWorkspaces'))
-        }
+        if (list === null) return h('div', { className: 'wp-list-note' }, t('empty.noWorkspaces'))
+
+        const globalRow = h('button', {
+          type: 'button',
+          className: `wp-row${isGlobal ? ' is-active' : ''}`,
+          'aria-pressed': isGlobal,
+          onClick: () => selectEntry(GLOBAL_ID),
+        },
+        h('span', { className: 'wp-row-head' },
+          h('span', { className: 'wp-row-title' }, t('global.title')),
+          globalInfo !== null && (globalInfo.dirMissing || globalInfo.invalid)
+            ? h('span', { className: 'wp-row-badge' }, t('state.missingDir'))
+            : null),
+        h('span', { className: 'wp-row-path', title: globalInfo && globalInfo.path ? globalInfo.path : '' }, globalInfo && globalInfo.path ? globalInfo.path : ''),
+        h('span', { className: `wp-row-state${globalInfo === null || globalInfo.dirMissing || globalInfo.invalid ? ' is-missing' : ''}` },
+          globalInfo !== null && globalInfo.exists
+            ? t('state.existsWith', { size: formatBytes(globalInfo.size), time: formatTime(globalInfo.mtimeMs) })
+            : t('state.notCreated')))
+
+        const workspaceRows = list.workspaces.map(candidate => {
+          const agents = candidate.files[FILE]
+          const active = candidate.id === selectedId
+          return h('button', {
+            key: candidate.id,
+            type: 'button',
+            className: `wp-row${active ? ' is-active' : ''}`,
+            'aria-pressed': active,
+            onClick: () => selectEntry(candidate.id),
+          },
+          h('span', { className: 'wp-row-head' },
+            h('span', { className: 'wp-row-title' }, candidate.title || candidate.path),
+            candidate.legacyLocalExists === true
+              ? h('span', { className: 'wp-row-tag' }, t('badge.legacyLocal'))
+              : null,
+            candidate.status === 'ok' ? null : h('span', { className: 'wp-row-badge' }, t('state.missingDir'))),
+          h('span', { className: 'wp-row-path', title: candidate.path }, candidate.path),
+          h('span', { className: `wp-row-state${candidate.status === 'ok' ? '' : ' is-missing'}` },
+            candidate.status !== 'ok'
+              ? t('state.missingDir')
+              : agents && agents.exists
+                ? t('state.existsWith', { size: formatBytes(agents.size), time: formatTime(agents.mtimeMs) })
+                : t('state.notCreated')))
+        })
+
         return h('div', { className: 'wp-rows' },
-          list.workspaces.map(candidate => {
-            const agents = candidate.files[FILES[0]]
-            const active = candidate.id === selectedId
-            return h('button', {
-              key: candidate.id,
-              type: 'button',
-              className: `wp-row${active ? ' is-active' : ''}`,
-              'aria-pressed': active,
-              onClick: () => selectWorkspace(candidate.id),
-            },
-            h('span', { className: 'wp-row-head' },
-              h('span', { className: 'wp-row-title' }, candidate.title || candidate.path),
-              candidate.status === 'ok' ? null : h('span', { className: 'wp-row-badge' }, t('state.missingDir'))),
-            h('span', { className: 'wp-row-path', title: candidate.path }, candidate.path),
-            h('span', { className: `wp-row-state${candidate.status === 'ok' ? '' : ' is-missing'}` },
-              candidate.status !== 'ok'
-                ? t('state.missingDir')
-                : agents && agents.exists
-                  ? t('state.existsWith', { size: formatBytes(agents.size), time: formatTime(agents.mtimeMs) })
-                  : t('state.notCreated')))
-          }),
+          h('p', { className: 'wp-section-label' }, t('list.global')),
+          globalRow,
+          h('p', { className: 'wp-section-label' }, t('list.workspaces')),
+          list.workspaces.length === 0
+            ? h('p', { className: 'wp-list-note-inline' }, t('empty.noWorkspaces'))
+            : workspaceRows,
           h('p', { className: 'wp-list-foot' }, t('list.count', { n: list.workspaces.length })))
       })()
 
       const mainNode = (() => {
-        if (workspace === null) {
+        if (selectedId === null) {
+          return h('div', { className: 'wp-empty' },
+            h('p', { className: 'wp-empty-title' }, t('empty.select')),
+            h('p', { className: 'wp-hint' }, t('empty.hint')))
+        }
+        const path = isGlobal
+          ? (globalInfo && globalInfo.path ? globalInfo.path : '')
+          : (workspace !== null ? workspace.path : '')
+        if (!isGlobal && workspace === null) {
           return h('div', { className: 'wp-empty' },
             h('p', { className: 'wp-empty-title' }, list && list.workspaces.length === 0 ? t('empty.noWorkspaces') : t('empty.select')),
             h('p', { className: 'wp-hint' }, t('empty.hint')))
         }
+        const legacyNode = !isGlobal && workspace !== null && workspace.legacyLocalExists === true
+          ? h('p', { className: 'wp-note' }, t('note.legacyLocal'))
+          : null
+        const globalNoteNode = isGlobal ? h('p', { className: 'wp-note' }, t('global.note')) : null
         return h('div', { className: 'wp-card' },
           h('div', { className: 'wp-card-head' },
             h('div', { className: 'wp-card-title' },
-              h('span', { className: 'wp-card-path', title: workspace.path }, workspace.path),
-              metaNode),
-            h('div', { className: 'wp-tabs', role: 'tablist', 'aria-label': t('list.title') }, FILES.map(tabButton))),
-          tab === 'AGENTS.local.md'
-            ? h('p', { className: 'wp-note' }, t('note.local'))
-            : null,
+              h('span', { className: 'wp-card-path', title: path }, path),
+              metaNode)),
+          globalNoteNode,
+          legacyNode,
           tooLarge ? h('p', { className: 'wp-warn' }, t('warning.tooLarge', { n: bytes })) : null,
           editorNode,
           h('div', { className: 'wp-actions' },
@@ -640,6 +688,14 @@ window.__ModuleLoader__.load({
   min-width: 0;
 }
 .wp-rows { display: flex; flex-direction: column; gap: 2px; }
+.wp-section-label {
+  margin: 8px 10px 2px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--dsw-alias-label-secondary);
+}
 .wp-row {
   appearance: none;
   display: flex;
@@ -660,6 +716,14 @@ window.__ModuleLoader__.load({
 .wp-row.is-active { background: var(--dsw-alias-bg-layer-2); box-shadow: inset 2px 0 0 var(--dsw-alias-brand-primary); }
 .wp-row-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .wp-row-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wp-row-tag {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 4px;
+  font-size: 10px;
+  color: var(--dsw-alias-label-secondary);
+}
 .wp-row-badge {
   flex: none;
   padding: 0 5px;
@@ -679,6 +743,7 @@ window.__ModuleLoader__.load({
 .wp-row-state { font-size: 11px; color: var(--dsw-alias-label-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wp-row-state.is-missing { color: var(--dsw-alias-state-error-primary); }
 .wp-list-note { padding: 12px 10px; display: flex; flex-direction: column; gap: 8px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.wp-list-note-inline { margin: 2px 10px 6px; color: var(--dsw-alias-label-secondary); font-size: 11px; }
 .wp-list-foot { margin: 8px 10px 4px; font-size: 11px; color: var(--dsw-alias-label-secondary); }
 .wp-main { min-width: 0; }
 .wp-card {
@@ -704,31 +769,6 @@ window.__ModuleLoader__.load({
 .wp-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--dsw-alias-label-secondary); }
 .wp-meta-strong { color: var(--dsw-alias-label-primary); }
 .wp-meta-dirty { color: var(--dsw-alias-state-warn-primary); }
-.wp-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--dsw-alias-border-l1); }
-.wp-tab {
-  appearance: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font: inherit;
-  cursor: pointer;
-}
-.wp-tab:hover { color: var(--dsw-alias-label-primary); }
-.wp-tab.is-active { color: var(--dsw-alias-label-primary); border-bottom-color: var(--dsw-alias-brand-primary); }
-.wp-tab-name { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
-.wp-tag {
-  padding: 0 5px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 4px;
-  font-size: 10px;
-  color: var(--dsw-alias-label-secondary);
-}
-.wp-dirty-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--dsw-alias-state-warn-primary); }
 .wp-note {
   margin: 0;
   padding: 8px 10px;

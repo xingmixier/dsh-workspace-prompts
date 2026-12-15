@@ -1,7 +1,7 @@
 {
   "name": "dsh-workspace-prompts",
-  "version": "1.0.0",
-  "description": "Workspace prompts page for DeepSeek Harness: lists registered workspaces and edits their AGENTS.md / AGENTS.local.md files in the GUI.",
+  "version": "2.0.0",
+  "description": "Prompts page for DeepSeek Harness: edits the global custom prompt ($DSH_HOME/AGENTS.md) and each registered workspace's AGENTS.md in the GUI.",
   "type": "module",
   "license": "MIT",
   "author": "xingmixier",
@@ -19,7 +19,7 @@
     "prompts"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.5 <0.3.0-0"
+    "dsh": "^0.3.0-rc.2"
   },
   "scripts": {
     "test": "node --test test/prompts.test.mjs"

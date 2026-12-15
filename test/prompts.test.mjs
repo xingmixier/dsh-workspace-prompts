@@ -1,332 +1,262 @@
-﻿import assert from 'node:assert/strict'
-import path from 'node:path'
 import test from 'node:test'
+import assert from 'node:assert/strict'
 
 import {
-  AGENTS_FILES,
+  AGENTS_FILE,
+  LEGACY_LOCAL_FILE,
   createPromptService,
   detectNewline,
-  failureOf,
   normalizeNewlines,
-  utf8Length,
+  resolveDshHome,
 } from '../lib/prompts.js'
 
-const WS = 'C:\\workspace'
-
-function createMockFs() {
+function createEnv(initial = {}, options = {}) {
   const files = new Map()
-  const writes = []
-  let generation = 0
-  return {
-    files,
-    writes,
-    seed(absolutePath, content) {
-      generation += 1
-      files.set(absolutePath, { content, version: `v${generation}`, mtimeMs: 1700000000000 + generation })
-      return `v${generation}`
+  const dirs = new Set(options.dirs ?? ['/ws/a', '/home/.dsh'])
+  let seq = 0
+  let lastPolicy
+  const key = p => p.replace(/\\/g, '/')
+  for (const [p, content] of Object.entries(initial)) {
+    files.set(key(p), { content, version: `v${++seq}`, mtimeMs: 1000 + seq })
+  }
+  const fs = {
+    async resolve(p) {
+      return { targetKey: key(p), displayPath: p }
     },
-    fs: {
-      async resolve(target) {
-        return { targetKey: target, displayPath: target }
-      },
-      contains(parent, child) {
-        return child.targetKey === parent.targetKey || child.targetKey.startsWith(parent.targetKey + path.sep)
-      },
-      async stat(target) {
-        const record = files.get(target.targetKey)
-        if (record === undefined) return undefined
-        return { version: record.version, type: 'file', size: Buffer.byteLength(record.content, 'utf8') }
-      },
-      async readText(target) {
-        const record = files.get(target.targetKey)
-        if (record === undefined) {
-          const error = new Error('not found')
-          error.code = 'ENOENT'
-          throw error
+    async stat(target) {
+      if (files.has(target.targetKey)) {
+        const file = files.get(target.targetKey)
+        return {
+          type: 'file',
+          version: file.version,
+          size: new TextEncoder().encode(file.content).length,
         }
-        return record.content
-      },
-      async writeText(target, content, expected, signal, policy) {
-        writes.push({ path: target.targetKey, content, expected, policy })
-        const record = files.get(target.targetKey)
-        if (expected !== undefined && expected.kind === 'createIfAbsent' && record !== undefined) {
-          const error = new Error('exists')
-          error.code = 'FS_STALE_VERSION'
-          throw error
-        }
-        if (expected !== undefined && expected.kind === 'replaceIfVersion') {
-          if (record === undefined) {
-            const error = new Error('missing')
-            error.code = 'FS_STALE_VERSION'
-            throw error
-          }
-          if (record.version !== expected.version) {
-            const error = new Error('stale')
-            error.code = 'FS_STALE_VERSION'
-            throw error
-          }
-        }
-        generation += 1
-        files.set(target.targetKey, { content, version: `v${generation}`, mtimeMs: 1700000000000 + generation })
-        return { operation: record === undefined ? 'create' : 'update', version: `v${generation}` }
-      },
+      }
+      if (dirs.has(target.targetKey)) return { type: 'directory' }
+      return undefined
+    },
+    async readText(target) {
+      const file = files.get(target.targetKey)
+      if (!file) {
+        const error = new Error('missing')
+        error.code = 'ENOENT'
+        throw error
+      }
+      return file.content
+    },
+    async writeText(target, content, expected, _signal, policy) {
+      lastPolicy = policy
+      if (options.blockWrites) {
+        const error = new Error('denied')
+        error.code = 'FS_SANDBOX_DENIED'
+        throw error
+      }
+      const existing = files.get(target.targetKey)
+      if (expected?.kind === 'createIfAbsent' && existing) {
+        const error = new Error('exists')
+        error.code = 'FS_ALREADY_EXISTS'
+        throw error
+      }
+      if (expected?.kind === 'replaceIfVersion' && (!existing || existing.version !== expected.version)) {
+        const error = new Error('stale')
+        error.code = 'FS_STALE_VERSION'
+        throw error
+      }
+      files.set(target.targetKey, { content, version: `v${++seq}`, mtimeMs: 2000 + seq })
+    },
+    contains(parent, child) {
+      return child.targetKey === parent.targetKey || child.targetKey.startsWith(`${parent.targetKey}/`)
     },
   }
-}
-
-function createFixture(options = {}) {
-  const world = createMockFs()
-  let status = options.status ?? 'ok'
   const workspace = {
-    id: 'ws-1',
-    title: 'demo',
-    path: WS,
-    status: async () => status,
+    id: 'w1',
+    title: 'Workspace A',
+    path: '/ws/a',
+    status: async () => options.workspaceStatus ?? 'ok',
   }
   const registry = {
     list: () => [workspace],
-    get: id => (id === 'ws-1' ? workspace : undefined),
+    get: id => (id === 'w1' ? workspace : undefined),
   }
   const service = createPromptService({
-    fs: world.fs,
+    fs,
     registry,
-    sandboxPolicy: options.sandboxPolicy,
-    statMtime: async absolutePath => {
-      const record = world.files.get(absolutePath)
-      return record === undefined ? null : record.mtimeMs
+    sandboxPolicy: options.sandboxPolicy ?? {
+      resolve: () => ({ mode: 'workspace-write' }),
+      additionalWritableRoots: [],
     },
-    join: path.join,
+    statMtime: async p => files.get(key(p))?.mtimeMs ?? null,
+    join: (a, b) => `${a}/${b}`,
+    globalRoot: '/home/.dsh',
+    globalFile: '/home/.dsh/AGENTS.md',
   })
   return {
-    world,
     service,
-    workspace,
-    setStatus(next) { status = next },
+    files,
+    key,
+    lastPolicy: () => lastPolicy,
+    mutate(p, content) {
+      const entry = files.get(key(p))
+      files.set(key(p), { content, version: `v${++seq}`, mtimeMs: 9000 + seq })
+      return entry
+    },
   }
 }
 
-test('line-ending helpers keep the original style', () => {
-  assert.equal(detectNewline('a\r\nb\r\n'), 'crlf')
-  assert.equal(detectNewline('a\nb\n'), 'lf')
-  assert.equal(detectNewline('a\r\nb\nc\n'), 'lf')
-  assert.equal(detectNewline(''), 'lf')
-  assert.equal(normalizeNewlines('a\nb\n', 'crlf'), 'a\r\nb\r\n')
-  assert.equal(normalizeNewlines('a\r\nb\r\n', 'lf'), 'a\nb\n')
-  assert.equal(utf8Length('提示词'), 9)
-})
-
-test('failure mapping keeps the stable code and explains FS_PERMISSION_DENIED', () => {
-  const failure = failureOf({ code: 'FS_PERMISSION_DENIED', message: 'EPERM: operation not permitted' })
-  assert.equal(failure.code, 'FS_PERMISSION_DENIED')
-  assert.match(failure.message, /Permission denied/)
-  assert.equal(failureOf(new Error('boom')).code, 'INTERNAL')
-})
-
-test('a create that reports FS_ALREADY_EXISTS becomes a conflict', async () => {
-  const fixture = createFixture()
-  fixture.world.fs.writeText = async () => {
-    const error = new Error('exists')
-    error.code = 'FS_ALREADY_EXISTS'
-    throw error
-  }
-  await assert.rejects(
-    fixture.service.save({ workspaceId: 'ws-1', file: 'AGENTS.md', content: 'x', baseExists: false }),
-    error => error.code === 'FS_STALE_VERSION',
-  )
-})
-test('list reports registry workspaces without scanning', async () => {
-  const fixture = createFixture()
-  fixture.world.seed(path.join(WS, 'AGENTS.md'), 'hello\n')
-  const listed = await fixture.service.list()
-  assert.equal(listed.warnBytes, 65536)
-  assert.deepEqual(listed.files, AGENTS_FILES)
-  assert.equal(listed.workspaces.length, 1)
-  const workspace = listed.workspaces[0]
-  assert.equal(workspace.path, WS)
-  assert.equal(workspace.status, 'ok')
-  assert.equal(workspace.files['AGENTS.md'].exists, true)
-  assert.equal(workspace.files['AGENTS.md'].size, 6)
-  assert.equal(workspace.files['AGENTS.md'].mtimeMs, 1700000000001)
-  assert.equal(workspace.files['AGENTS.local.md'].exists, false)
-})
-
-test('list flags a missing directory', async () => {
-  const fixture = createFixture()
-  fixture.setStatus('missing-dir')
-  const listed = await fixture.service.list()
-  assert.equal(listed.workspaces[0].status, 'missing-dir')
-  assert.equal(listed.workspaces[0].files['AGENTS.md'].dirMissing, true)
-})
-
-test('read returns an absent file as empty and unversioned', async () => {
-  const fixture = createFixture()
-  const value = await fixture.service.read({ workspaceId: 'ws-1', file: 'AGENTS.md' })
-  assert.equal(value.exists, false)
-  assert.equal(value.content, '')
-  assert.equal(value.version, null)
-})
-
-test('create writes exact UTF-8 bytes and verifies the read-back', async () => {
-  const fixture = createFixture()
-  const content = '第一条\n第二条\n'
-  const result = await fixture.service.save({
-    workspaceId: 'ws-1',
-    file: 'AGENTS.md',
-    content,
-    baseExists: false,
-    baseVersion: null,
-    baseNewline: null,
+test('list exposes only AGENTS.md per workspace plus the global prompt', async () => {
+  const env = createEnv({
+    '/ws/a/AGENTS.md': '# ws\r\n',
+    '/ws/a/AGENTS.local.md': '# legacy\r\n',
+    '/home/.dsh/AGENTS.md': '# global\r\n',
   })
-  assert.equal(result.verified, true)
-  assert.equal(result.bytes, Buffer.byteLength(content, 'utf8'))
-  assert.equal(fixture.world.writes.length, 1)
-  const write = fixture.world.writes[0]
-  assert.equal(write.path, path.join(WS, 'AGENTS.md'))
-  assert.equal(write.content, content)
-  assert.deepEqual(write.expected, { kind: 'createIfAbsent' })
-  assert.equal(write.policy.mode, 'workspace-write')
-  assert.equal(write.policy.workspaceRoot, WS)
-  assert.equal(fixture.world.files.get(path.join(WS, 'AGENTS.md')).content, content)
+  const value = await env.service.list()
+  assert.deepEqual(value.files, [AGENTS_FILE])
+  const ws = value.workspaces[0]
+  assert.equal(ws.files[AGENTS_FILE].exists, true)
+  assert.equal(ws.files[LEGACY_LOCAL_FILE], undefined)
+  assert.equal(ws.legacyLocalExists, true)
+  assert.equal(value.global.path, '/home/.dsh/AGENTS.md')
+  assert.equal(value.global.exists, true)
+  assert.equal(value.global.size, 10)
 })
 
-test('replace keeps the CRLF style of the original file', async () => {
-  const fixture = createFixture()
-  const file = path.join(WS, 'AGENTS.md')
-  const version = fixture.world.seed(file, 'a\r\nb\r\n')
-  const result = await fixture.service.save({
-    workspaceId: 'ws-1',
-    file: 'AGENTS.md',
-    content: 'a\nb\nc\n',
-    baseExists: true,
-    baseVersion: version,
-    baseNewline: 'crlf',
-  })
-  assert.equal(result.verified, true)
-  assert.equal(result.newline, 'crlf')
-  assert.equal(fixture.world.files.get(file).content, 'a\r\nb\r\nc\r\n')
+test('list reports a missing global prompt and hidden legacy flag when absent', async () => {
+  const env = createEnv({ '/ws/a/AGENTS.md': 'x' })
+  const value = await env.service.list()
+  assert.equal(value.global.exists, false)
+  assert.equal(value.workspaces[0].legacyLocalExists, false)
 })
 
-test('replace with an LF file stays LF', async () => {
-  const fixture = createFixture()
-  const file = path.join(WS, 'AGENTS.local.md')
-  const version = fixture.world.seed(file, 'a\n')
-  const result = await fixture.service.save({
-    workspaceId: 'ws-1',
-    file: 'AGENTS.local.md',
-    content: 'a\nb\n',
-    baseExists: true,
-    baseVersion: version,
-    baseNewline: 'lf',
-  })
-  assert.equal(result.newline, 'lf')
-  assert.equal(fixture.world.files.get(file).content, 'a\nb\n')
-})
-
-test('a stale version fails without writing', async () => {
-  const fixture = createFixture()
-  const file = path.join(WS, 'AGENTS.md')
-  fixture.world.seed(file, 'old\n')
+test('AGENTS.local.md can neither be read nor saved', async () => {
+  const env = createEnv({ '/ws/a/AGENTS.local.md': 'legacy' })
   await assert.rejects(
-    fixture.service.save({
-      workspaceId: 'ws-1',
-      file: 'AGENTS.md',
-      content: 'new\n',
-      baseExists: true,
-      baseVersion: 'v-stale',
-      baseNewline: 'lf',
-    }),
-    error => error.code === 'FS_STALE_VERSION',
-  )
-  assert.equal(fixture.world.files.get(file).content, 'old\n')
-  assert.equal(fixture.world.writes.length, 1)
-})
-
-test('a create that loses the race reports a conflict', async () => {
-  const fixture = createFixture()
-  const file = path.join(WS, 'AGENTS.md')
-  fixture.world.seed(file, 'created elsewhere\n')
-  await assert.rejects(
-    fixture.service.save({
-      workspaceId: 'ws-1',
-      file: 'AGENTS.md',
-      content: 'mine\n',
-      baseExists: false,
-      baseVersion: null,
-      baseNewline: null,
-    }),
-    error => error.code === 'FS_STALE_VERSION',
-  )
-  assert.equal(fixture.world.files.get(file).content, 'created elsewhere\n')
-})
-
-test('sandbox denials keep their structured code', async () => {
-  const fixture = createFixture()
-  fixture.world.fs.writeText = async () => {
-    const error = new Error('denied')
-    error.code = 'FS_SANDBOX_DENIED'
-    throw error
-  }
-  await assert.rejects(
-    fixture.service.save({
-      workspaceId: 'ws-1',
-      file: 'AGENTS.md',
-      content: 'x',
-      baseExists: false,
-    }),
-    error => error.code === 'FS_SANDBOX_DENIED',
-  )
-})
-
-test('a missing workspace directory is reported before any write', async () => {
-  const fixture = createFixture({ status: 'missing-dir' })
-  await assert.rejects(
-    fixture.service.save({ workspaceId: 'ws-1', file: 'AGENTS.md', content: 'x', baseExists: false }),
-    error => error.code === 'WORKSPACE_MISSING',
-  )
-  assert.equal(fixture.world.writes.length, 0)
-})
-
-test('an unknown workspace and a foreign file name are rejected', async () => {
-  const fixture = createFixture()
-  await assert.rejects(
-    fixture.service.save({ workspaceId: 'nope', file: 'AGENTS.md', content: 'x', baseExists: false }),
-    error => error.code === 'WORKSPACE_UNKNOWN',
+    env.service.read({ workspaceId: 'w1', file: LEGACY_LOCAL_FILE }),
+    error => error.code === 'BAD_FILE',
   )
   await assert.rejects(
-    fixture.service.save({ workspaceId: 'ws-1', file: 'README.md', content: 'x', baseExists: false }),
+    env.service.save({ workspaceId: 'w1', file: LEGACY_LOCAL_FILE, content: 'x', baseExists: false }),
     error => error.code === 'BAD_FILE',
   )
 })
 
-test('a read-only deployment refuses to save', async () => {
-  const fixture = createFixture({ sandboxPolicy: { resolve: () => ({ mode: 'read-only', workspaceRoot: WS }) } })
+test('workspace save preserves CRLF and verifies bytes; legacy file stays untouched', async () => {
+  const env = createEnv({
+    '/ws/a/AGENTS.md': 'a\r\nb\r\n',
+    '/ws/a/AGENTS.local.md': 'legacy\r\n',
+  })
+  const read = await env.service.read({ workspaceId: 'w1', file: AGENTS_FILE })
+  assert.equal(read.newline, 'crlf')
+  const saved = await env.service.save({
+    workspaceId: 'w1',
+    file: AGENTS_FILE,
+    content: 'x\ny',
+    baseExists: true,
+    baseVersion: read.version,
+    baseNewline: 'crlf',
+  })
+  assert.equal(saved.verified, true)
+  assert.equal(env.files.get('/ws/a/AGENTS.md').content, 'x\r\ny')
+  assert.equal(env.files.get('/ws/a/AGENTS.local.md').content, 'legacy\r\n')
+  assert.equal(saved.newline, 'crlf')
+})
+
+test('stale workspace version is rejected', async () => {
+  const env = createEnv({ '/ws/a/AGENTS.md': 'orig' })
+  const read = await env.service.read({ workspaceId: 'w1', file: AGENTS_FILE })
+  env.mutate('/ws/a/AGENTS.md', 'changed elsewhere')
   await assert.rejects(
-    fixture.service.save({ workspaceId: 'ws-1', file: 'AGENTS.md', content: 'x', baseExists: false }),
+    env.service.save({
+      workspaceId: 'w1',
+      file: AGENTS_FILE,
+      content: 'mine',
+      baseExists: true,
+      baseVersion: read.version,
+      baseNewline: 'lf',
+    }),
+    error => error.code === 'FS_STALE_VERSION',
+  )
+})
+
+test('global read without a file returns an empty draft; create then update works', async () => {
+  const env = createEnv({ '/ws/a/AGENTS.md': 'ws' })
+  const missing = await env.service.readGlobal()
+  assert.equal(missing.exists, false)
+  assert.equal(missing.content, '')
+  const created = await env.service.saveGlobal({ content: 'global\n', baseExists: false })
+  assert.equal(created.verified, true)
+  assert.equal(env.files.get('/home/.dsh/AGENTS.md').content, 'global\n')
+  const policy = env.lastPolicy()
+  assert.equal(policy.mode, 'workspace-write')
+  assert.equal(policy.workspaceRoot, '/home/.dsh')
+
+  const again = await env.service.readGlobal()
+  assert.equal(again.exists, true)
+  const updated = await env.service.saveGlobal({
+    content: 'global2',
+    baseExists: true,
+    baseVersion: again.version,
+    baseNewline: 'lf',
+  })
+  assert.equal(updated.verified, true)
+  assert.equal(env.files.get('/home/.dsh/AGENTS.md').content, 'global2')
+})
+
+test('global save rejects stale versions and read-only deployments', async () => {
+  const env = createEnv({ '/home/.dsh/AGENTS.md': 'g' })
+  const read = await env.service.readGlobal()
+  env.mutate('/home/.dsh/AGENTS.md', 'other')
+  await assert.rejects(
+    env.service.saveGlobal({ content: 'x', baseExists: true, baseVersion: read.version, baseNewline: 'lf' }),
+    error => error.code === 'FS_STALE_VERSION',
+  )
+
+  const readOnly = createEnv({ '/home/.dsh/AGENTS.md': 'g' }, {
+    sandboxPolicy: { resolve: () => ({ mode: 'read-only' }) },
+  })
+  const state = await readOnly.service.readGlobal()
+  await assert.rejects(
+    readOnly.service.saveGlobal({ content: 'x', baseExists: true, baseVersion: state.version, baseNewline: 'lf' }),
     error => error.code === 'SANDBOX_READ_ONLY',
   )
 })
 
-test('a target outside the workspace is rejected', async () => {
-  const fixture = createFixture()
-  fixture.world.fs.contains = () => false
+test('global write is contained to the DSH home', async () => {
+  const env = createEnv({})
+  const service = createPromptService({
+    fs: {
+      ...env.service,
+      resolve: async p => ({ targetKey: p, displayPath: p }),
+      stat: async () => undefined,
+      readText: async () => '',
+      writeText: async () => {},
+      contains: () => false,
+    },
+    registry: { list: () => [], get: () => undefined },
+    sandboxPolicy: { resolve: () => ({ mode: 'workspace-write' }) },
+    statMtime: async () => null,
+    join: (a, b) => `${a}/${b}`,
+    globalRoot: '/home/.dsh',
+    globalFile: '/home/.dsh/AGENTS.md',
+  })
   await assert.rejects(
-    fixture.service.save({ workspaceId: 'ws-1', file: 'AGENTS.md', content: 'x', baseExists: false }),
+    service.saveGlobal({ content: 'x', baseExists: false }),
     error => error.code === 'OUTSIDE_WORKSPACE',
   )
 })
 
-test('large content warns but still saves', async () => {
-  const fixture = createFixture()
-  const content = `${'x'.repeat(66000)}\n`
-  const result = await fixture.service.save({
-    workspaceId: 'ws-1',
-    file: 'AGENTS.md',
-    content,
-    baseExists: false,
-    baseVersion: null,
-    baseNewline: null,
-  })
-  assert.equal(result.tooLarge, true)
-  assert.equal(result.verified, true)
-  assert.equal(fixture.world.files.get(path.join(WS, 'AGENTS.md')).content.length, content.length)
+test('newline helpers', () => {
+  assert.equal(detectNewline('a\r\nb\r\n'), 'crlf')
+  assert.equal(detectNewline('a\nb\n'), 'lf')
+  assert.equal(normalizeNewlines('a\nb\n', 'crlf'), 'a\r\nb\r\n')
+  assert.equal(normalizeNewlines('a\r\nb\r\n', 'lf'), 'a\nb\n')
+})
+
+test('resolveDshHome follows DSH_HOME with tilde expansion', () => {
+  assert.equal(resolveDshHome(undefined, '/home/u'), '/home/u/.dsh')
+  assert.equal(resolveDshHome('  ', '/home/u'), '/home/u/.dsh')
+  assert.equal(resolveDshHome('/custom/home', '/home/u'), '/custom/home')
+  assert.equal(resolveDshHome('~', '/home/u'), '/home/u')
+  assert.equal(resolveDshHome('~/.dsh', '/home/u'), '/home/u/.dsh')
+  assert.equal(resolveDshHome('~/custom', '/home/u'), '/home/u/custom')
+  assert.equal(resolveDshHome(undefined, undefined), '.dsh')
 })

@@ -1,15 +1,18 @@
 /**
  * Host half: a private JSON-RPC route over the DSH filesystem and workspace
  * registry. The Client page is the only caller; every request must pass
- * Connection's browser/API admission, and only two file names are editable.
+ * Connection's browser/API admission. It edits one workspace AGENTS.md per
+ * workspace and the user-global AGENTS.md under the DSH home.
  */
 import { promises as fsp } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 
 import {
   createPromptService,
   failureOf,
   PromptError,
+  resolveDshHome,
 } from './lib/prompts.js'
 
 const CHANNEL = '/workspace-prompts'
@@ -29,12 +32,15 @@ class RpcHttpError extends Error {
 }
 
 export function apply(ctx) {
+  const dshHome = path.resolve(resolveDshHome(process.env.DSH_HOME, os.homedir()))
   const service = createPromptService({
     fs: ctx.fs,
     registry: ctx.workspaceRegistry,
     sandboxPolicy: ctx.get('sandboxPolicy'),
     statMtime: readModificationTime,
     join: path.join,
+    globalRoot: dshHome,
+    globalFile: path.join(dshHome, 'AGENTS.md'),
   })
 
   ctx.effect(() => ctx.webServer.register({
@@ -54,6 +60,8 @@ export function apply(ctx) {
           if (endpoint === 'list') value = await service.list()
           else if (endpoint === 'read') value = await service.read(body, signal)
           else if (endpoint === 'save') value = await service.save(body, signal)
+          else if (endpoint === 'global-read') value = await service.readGlobal(signal)
+          else if (endpoint === 'global-save') value = await service.saveGlobal(body, signal)
           else throw new PromptError('UNKNOWN_ENDPOINT', `Unknown endpoint: ${endpoint}`, { endpoint })
           return { ok: true, value }
         } catch (error) {
