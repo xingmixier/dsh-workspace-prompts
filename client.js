@@ -209,8 +209,11 @@ window.__ModuleLoader__.load({
     }
 
     function errorMessage(t, code, detail) {
-      if (ERROR_CODES.has(code)) return t(`err.${code}`)
       const raw = typeof detail === 'string' ? detail.trim() : ''
+      if (ERROR_CODES.has(code)) {
+        const local = t(`err.${code}`)
+        return code === 'INTERNAL' && raw !== '' ? `${local} (${raw})` : local
+      }
       return raw === '' ? t('err.generic') : raw
     }
 
